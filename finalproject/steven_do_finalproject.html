@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Where Is King County Growing?</title>
+<link href="https://api.mapbox.com/mapbox-gl-js/v3.4.0/mapbox-gl.css" rel="stylesheet">
+<script src="https://api.mapbox.com/mapbox-gl-js/v3.4.0/mapbox-gl.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:wght@500;600&family=Public+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root { --ink:#14303a; --muted:#5b707a; --line:#d5dfe2; --bg:#fbfcfb; --accent:#d1495b; --gold:#e9a820; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 14px/1.45 "Public Sans", system-ui, sans-serif; color: var(--ink); display: grid; grid-template-columns: 390px 1fr; }
+  aside { background: var(--bg); border-right: 1px solid var(--line); padding: 18px 18px 24px; overflow-y: auto; height: 100vh; }
+  h1 { font: 600 26px/1.15 "Newsreader", Georgia, serif; margin: 0 0 4px; }
+  .by { color: var(--muted); margin: 0 0 10px; }
+  .desc { margin: 0 0 14px; }
+  h2 { font: 600 15px "Public Sans", sans-serif; margin: 18px 0 6px; }
+  label { display: block; font-weight: 600; margin: 10px 0 4px; }
+  input[type=search] { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .hint { color: var(--muted); font-size: 12px; margin: 2px 0 0; }
+  .stats { display: flex; gap: 22px; margin: 6px 0; }
+  .stats b { display: block; font: 600 24px "Newsreader", Georgia, serif; }
+  .stats span { color: var(--muted); font-size: 12px; }
+  svg text { font: 11px "Public Sans", sans-serif; fill: var(--ink); }
+  svg .axis path, svg .axis line { stroke: var(--line); }
+  .bar { cursor: pointer; }
+  .src { color: var(--muted); font-size: 11px; margin-top: 18px; }
+  main { position: relative; min-height: 100vh; }
+  #map { position: absolute; inset: 0; }
+  #mini { position: absolute; right: 12px; top: 12px; width: 150px; height: 110px; border: 2px solid #fff; border-radius: 4px; box-shadow: 0 1px 6px rgba(0,0,0,.3); }
+  .legend { position: absolute; left: 12px; bottom: 34px; background: rgba(255,255,255,.94); padding: 10px 12px; border-radius: 6px; box-shadow: 0 1px 6px rgba(0,0,0,.25); font-size: 12px; }
+  .legend b { display: block; margin-bottom: 4px; }
+  .legend div { display: flex; align-items: center; gap: 8px; margin: 2px 0; }
+  .sw { width: 18px; height: 12px; border: 1px solid rgba(0,0,0,.15); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.25); }
+  .err { color: #a4262c; font-weight: 600; }
+  @media (max-width: 800px) {
+    body { grid-template-columns: 1fr; height: auto; }
+    aside { height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+    main { height: 70vh; min-height: 0; }
+  }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Where is King County growing?</h1>
+  <p class="by">By Steven Do · GEOG 458 Final Project</p>
+  <p class="desc">Percent population change from 2010 to 2020 for King County cities, with light rail and commuter rail stations. Hover a city to preview it, click to pin it, or search and filter to compare places.</p>
+
+  <label for="search">Find a city</label>
+  <input id="search" type="search" placeholder="Try Kent, Bell, or Sea" autocomplete="off">
+  <label for="minpct">Show cities growing at least <span id="minval">any amount</span></label>
+  <input id="minpct" type="range" min="-10" max="60" step="1" value="-10">
+  <p class="hint" id="count"></p>
+
+  <h2 id="selname">King County</h2>
+  <div class="stats">
+    <div><b id="pop"></b><span>residents, 2020</span></div>
+    <div><b id="chg"></b><span>change since 2010</span></div>
+  </div>
+
+  <h2>Growth over time (2010 = 100)</h2>
+  <svg id="line" viewBox="0 0 320 170" width="100%"></svg>
+  <p class="hint">Solid: current selection. Dashed: all cities combined.</p>
+
+  <h2>Fastest-growing cities</h2>
+  <svg id="bars" viewBox="0 0 320 220" width="100%"></svg>
+  <p class="hint">Click a bar to pin that city.</p>
+
+  <p class="src">Sources: Washington OFM April 1 population estimates; King County GIS city limits and transit stations. Percent change = (2020 − 2010) ÷ 2010.</p>
+  <p class="err" id="err"></p>
+</aside>
+
+<main>
+  <div id="map"></div>
+  <div id="mini"></div>
+  <div class="legend">
+    <b>Population change, 2010–2020</b>
+    <div id="legendRows"></div>
+    <div style="margin-top:6px"><span class="dot"></span> Transit station</div>
+  </div>
+</main>
+
+<script>
+mapboxgl.accessToken = 'pk.eyJ1Ijoic21oc3RldmVuIiwiYSI6ImNtdjU0dmNjdTAyNjAyeXE1NWc1eTE1N2sifQ.McX5IfLo-cLfILbq6iwL5g';
+
+
+const YEARS   = d3.range(2010, 2021);
+const BREAKS  = [5, 15, 25, 40];                       // % change class breaks (edit after you see your data)
+const COLORS  = ['#e6eee3', '#b3d4c4', '#6fb0a8', '#2f8190', '#0d4a63'];
+const KING_BOUNDS = [[-122.54, 47.08], [-121.06, 47.78]];
+const fmt = d3.format(','), pct = d3.format('+.1f');
+
+
+let cities, stations, uniq = [], byName = new Map(), hovered = null, pinned = null, query = '', minPct = -10;
+
+
+const map = new mapboxgl.Map({
+  container: 'map', style: 'mapbox://styles/mapbox/light-v11',
+  bounds: KING_BOUNDS, fitBoundsOptions: { padding: 20 }
+});
+map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), 'top-left');
+map.addControl(new mapboxgl.ScaleControl({ unit: 'imperial' }), 'bottom-right');
+
+const mini = new mapboxgl.Map({
+  container: 'mini', style: 'mapbox://styles/mapbox/light-v11', interactive: false,
+  attributionControl: false, bounds: [[-124.8, 45.5], [-116.9, 49.1]]
+});
+
+
+Promise.all([
+  fetch('boundaries.geojson').then(r => r.json()),
+  d3.csv('population.csv'),
+  fetch('stations.geojson').then(r => r.json())
+]).then(([c, rows, st]) => {
+  stations = st;
+  const clean = n => String(n || '').toLowerCase().replace(/^city of /, '').replace(/\b(city|town|village)\b/g, '').replace(/[^a-z]/g, '');
+  const pop = new Map(rows.map(r => [clean(r.NAME), r]));
+  const keys = Object.keys(c.features[0].properties);
+  const nameKey = keys.find(k => ['name', 'cityname', 'city_name', 'city', 'jurisdiction'].includes(k.toLowerCase()));
+  if (!nameKey) throw new Error('No city name field. Fields found: ' + keys.join(', '));
+  const unmatched = new Set(), matched = [], used = new Set();
+  c.features.forEach(f => {
+    const row = pop.get(clean(f.properties[nameKey]));
+    if (row) used.add(clean(row.NAME));
+    if (!row) { unmatched.add(f.properties[nameKey]); return; }
+    const p = { NAME: row.NAME };
+    YEARS.forEach(y => p['POP' + y] = +String(row['POP' + y]).replace(/,/g, ''));
+    p.pct = (p.POP2020 - p.POP2010) / p.POP2010 * 100;
+    f.properties = p; f.id = matched.length; matched.push(f);
+  });
+  cities = { type: 'FeatureCollection', features: matched };
+  matched.forEach(f => { if (!byName.has(f.properties.NAME)) { byName.set(f.properties.NAME, []); uniq.push(f); } byName.get(f.properties.NAME).push(f); });
+  const noShape = rows.filter(r => !used.has(clean(r.NAME))).map(r => r.NAME);
+  const msgs = [];
+  if (unmatched.size) msgs.push('No population row for: ' + [...unmatched].join(', '));
+  if (noShape.length) msgs.push('No boundary found for: ' + noShape.join(', '));
+  document.getElementById('err').textContent = msgs.join(' | ');
+  map.loaded() ? init() : map.on('load', init);
+}).catch(e => document.getElementById('err').textContent =
+  'Problem loading data (' + e.message + '). Use Live Server and keep boundaries.geojson, population.csv and stations.geojson beside this file.');
+
+function init() {
+  const fillColor = ['step', ['get', 'pct'], COLORS[0]];
+  BREAKS.forEach((b, i) => fillColor.push(b, COLORS[i + 1]));
+
+  map.addSource('cities', { type: 'geojson', data: cities });
+  map.addSource('stations', { type: 'geojson', data: stations });   // second geometry type (points)
+
+  map.addLayer({ id: 'city-fill', type: 'fill', source: 'cities', paint: {
+    'fill-color': fillColor,
+    'fill-opacity': ['case', ['boolean', ['feature-state', 'dim'], false], 0.15, 0.85] } });
+  map.addLayer({ id: 'city-line', type: 'line', source: 'cities', paint: {
+    'line-color': ['case', ['boolean', ['feature-state', 'focus'], false], '#e9a820', '#ffffff'],
+    'line-width': ['case', ['boolean', ['feature-state', 'focus'], false], 3, 0.8] } });
+  map.addLayer({ id: 'stations', type: 'circle', source: 'stations', paint: {
+    'circle-color': '#d1495b', 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5,
+    'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 3, 12, 7] } });
+
+  const rows = d3.select('#legendRows');
+  const labels = [`Under ${BREAKS[0]}%`, ...BREAKS.slice(0, -1).map((b, i) => `${b}–${BREAKS[i + 1]}%`), `${BREAKS[BREAKS.length - 1]}% or more`];
+  COLORS.forEach((c, i) => {
+    const r = rows.append('div'); r.append('span').attr('class', 'sw').style('background', c); r.append('span').text(labels[i]);
+  });
+
+  map.on('mousemove', 'city-fill', e => {
+    map.getCanvas().style.cursor = 'pointer';
+    hovered = cities.features[e.features[0].id]; update();
+  });
+  map.on('mouseleave', 'city-fill', () => { map.getCanvas().style.cursor = ''; hovered = null; update(); });
+
+  map.on('click', e => {
+    const hitStation = map.queryRenderedFeatures(e.point, { layers: ['stations'] })[0];
+    if (hitStation) {
+      const p = hitStation.properties;
+      new mapboxgl.Popup({ offset: 8 }).setLngLat(hitStation.geometry.coordinates)
+        .setHTML('<strong class="pn"></strong><br><span class="pl"></span>').addTo(map);
+      document.querySelector('.mapboxgl-popup .pn').textContent = p.NAME || 'Station';
+      document.querySelector('.mapboxgl-popup .pl').textContent = p.LINE || '';
+      return;
+    }
+    const hit = map.queryRenderedFeatures(e.point, { layers: ['city-fill'] })[0];
+    pin(hit ? cities.features[hit.id] : null);
+  });
+
+  d3.select('#search').on('input', function () { query = this.value.trim().toLowerCase(); pinned = null; update(); });
+  d3.select('#minpct').on('input', function () {
+    minPct = +this.value; pinned = null;
+    d3.select('#minval').text(minPct <= -10 ? 'any amount' : minPct + '%'); update();
+  });
+
+  const boxData = () => {
+    const b = map.getBounds();
+    return { type: 'Feature', geometry: { type: 'Polygon', coordinates: [[
+      [b.getWest(), b.getSouth()], [b.getEast(), b.getSouth()], [b.getEast(), b.getNorth()], [b.getWest(), b.getNorth()], [b.getWest(), b.getSouth()]]] } };
+  };
+  const addBox = () => {
+    mini.addSource('box', { type: 'geojson', data: boxData() });
+    mini.addLayer({ id: 'box', type: 'line', source: 'box', paint: { 'line-color': '#d1495b', 'line-width': 2 } });
+    map.on('move', () => mini.getSource('box').setData(boxData()));
+  };
+  mini.loaded() ? addBox() : mini.on('load', addBox);
+
+  update();
+}
+
+function matching() {
+  return uniq.filter(f =>
+    f.properties.pct >= minPct && (f.properties.NAME || '').toLowerCase().includes(query));
+}
+function currentInput() { return pinned ? [pinned] : hovered ? [hovered] : matching(); }
+
+function pin(f) {
+  pinned = f; update();
+  if (f) map.fitBounds(bbox(byName.get(f.properties.NAME)), { padding: 80, maxZoom: 10.5, duration: 900 });
+  else map.fitBounds(KING_BOUNDS, { padding: 20, duration: 900 });
+}
+function bbox(fs) {
+  const pts = [];
+  fs.forEach(f => (function walk(c) { typeof c[0] === 'number' ? pts.push(c) : c.forEach(walk); })(f.geometry.coordinates));
+  return [[d3.min(pts, p => p[0]), d3.min(pts, p => p[1])], [d3.max(pts, p => p[0]), d3.max(pts, p => p[1])]];
+}
+const series = fs => YEARS.map(y => d3.sum(fs, f => f.properties['POP' + y]));
+const indexed = fs => { const s = series(fs); return s.map(v => v / s[0] * 100); };
+
+function update() {
+  const input = currentInput(), ids = new Set(input.map(f => f.properties.NAME));
+  const focused = input.length < uniq.length;
+  cities.features.forEach(f => map.setFeatureState({ source: 'cities', id: f.id },
+    { dim: focused && !ids.has(f.properties.NAME), focus: focused && ids.has(f.properties.NAME) }));
+
+  const name = input.length === uniq.length ? 'All King County cities'
+    : input.length === 1 ? input[0].properties.NAME : input.length + ' cities';
+  d3.select('#selname').text(input.length ? name : 'No cities match');
+  d3.select('#count').text(`${matching().length} of ${uniq.length} cities match`);
+
+  const s = series(input);
+  d3.select('#pop').text(input.length ? fmt(s[s.length - 1]) : '–');
+  d3.select('#chg').text(input.length ? pct((s[s.length - 1] - s[0]) / s[0] * 100) + '%' : '–');
+  drawLine(input); drawBars(ids);
+}
+
+function drawLine(input) {
+  const svg = d3.select('#line'); svg.selectAll('*').remove();
+  if (!input.length) { svg.append('text').attr('x', 160).attr('y', 85).attr('text-anchor', 'middle').text('No cities match your filters'); return; }
+  const W = 320, H = 170, m = { t: 10, r: 14, b: 24, l: 36 };
+  const mine = indexed(input), all = indexed(uniq);
+  const ext = d3.extent([...mine, ...all, 100]);
+  const x = d3.scaleLinear([2010, 2020], [m.l, W - m.r]);
+  const y = d3.scaleLinear([Math.min(95, ext[0] - 3), ext[1] + 3], [H - m.b, m.t]);
+  svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${H - m.b})`).call(d3.axisBottom(x).ticks(5).tickFormat(d3.format('d')));
+  svg.append('g').attr('class', 'axis').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(5));
+  const line = d3.line().x((d, i) => x(YEARS[i])).y(d => y(d));
+  svg.append('path').datum(all).attr('d', line).attr('fill', 'none').attr('stroke', '#8a9ba3').attr('stroke-dasharray', '4 3');
+  svg.append('path').datum(mine).attr('d', line).attr('fill', 'none').attr('stroke', '#0d4a63').attr('stroke-width', 2.5);
+  svg.selectAll('circle').data(mine).join('circle').attr('cx', (d, i) => x(YEARS[i])).attr('cy', d => y(d)).attr('r', 2.5).attr('fill', '#0d4a63')
+    .append('title').text((d, i) => `${YEARS[i]}: ${d.toFixed(1)}`);
+}
+
+function drawBars(ids) {
+  const svg = d3.select('#bars'); svg.selectAll('*').remove();
+  const data = matching().slice().sort((a, b) => b.properties.pct - a.properties.pct).slice(0, 10);
+  if (!data.length) return;
+  const rowH = 20, left = 112, W = 320;
+  svg.attr('viewBox', `0 0 ${W} ${data.length * rowH + 6}`);
+  const x = d3.scaleLinear([0, Math.max(1, d3.max(data, d => d.properties.pct))], [0, W - left - 48]);
+  const colorFor = p => COLORS[d3.sum(BREAKS, b => p >= b)];
+  const g = svg.selectAll('g').data(data).join('g').attr('class', 'bar').attr('transform', (d, i) => `translate(0,${i * rowH + 2})`)
+    .on('click', (e, d) => pin(pinned && pinned.properties.NAME === d.properties.NAME ? null : d));
+  g.append('text').attr('x', left - 6).attr('y', 13).attr('text-anchor', 'end').text(d => d.properties.NAME);
+  g.append('rect').attr('x', left).attr('width', d => Math.max(2, x(Math.max(0, d.properties.pct)))).attr('height', 15)
+    .attr('fill', d => colorFor(d.properties.pct)).attr('stroke', d => ids.has(d.properties.NAME) && ids.size < uniq.length ? '#e9a820' : 'none').attr('stroke-width', 2);
+  g.append('text').attr('x', d => left + Math.max(2, x(Math.max(0, d.properties.pct))) + 4).attr('y', 13).text(d => pct(d.properties.pct) + '%');
+}
+</script>
+</body>
+</html>
